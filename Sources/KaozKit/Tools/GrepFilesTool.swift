@@ -21,8 +21,8 @@ public struct GrepFilesTool: Tool {
         Searches the text files inside the user's authorised local folders for
         a pattern and returns matching lines as "path:line: text". The pattern
         is a regular expression (falls back to a literal substring if invalid).
-        Provide a path to limit the search to one directory, otherwise all
-        authorised roots are searched. Read-only.
+        Provide a path to limit the search to one directory or one file,
+        otherwise all authorised roots are searched. Read-only.
         """,
         inputSchemaJSON: """
         {
@@ -34,7 +34,7 @@ public struct GrepFilesTool: Tool {
             },
             "path": {
               "type": "string",
-              "description": "Absolute path of a directory to limit the search. Omit to search all authorised roots."
+              "description": "Absolute path of a directory or a file to limit the search. Omit to search all authorised roots."
             },
             "max_results": {
               "type": "integer",
@@ -79,7 +79,17 @@ public struct GrepFilesTool: Tool {
 
         if let path = args.path, !path.trimmingCharacters(in: .whitespaces).isEmpty {
             let matches = try FileSpaceAccess.withScopedAccess(to: path, roots: roots) { url in
-                search(in: url, matcher: matcher, limit: limit)
+                // Never answer "no match" for something that was not searched:
+                // the model would conclude that the text is absent.
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
+                    throw ToolError.execution(message: "not found: \(path)")
+                }
+                if isDir.boolValue { return search(in: url, matcher: matcher, limit: limit) }
+                guard let matches = search(file: url, matcher: matcher, limit: limit) else {
+                    throw ToolError.execution(message: "not a text file, or too large: \(path)")
+                }
+                return matches
             }
             return format(matches, limit: limit)
         }
@@ -111,18 +121,25 @@ public struct GrepFilesTool: Tool {
         var matches: [String] = []
         for case let fileURL as URL in enumerator {
             if matches.count >= limit { break }
-            let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-            guard values?.isRegularFile == true,
-                  (values?.fileSize ?? 0) <= Self.maxFileBytes,
-                  let data = try? Data(contentsOf: fileURL),
-                  let text = String(data: data, encoding: .utf8)
-            else { continue }
+            matches += search(file: fileURL, matcher: matcher, limit: limit - matches.count) ?? []
+        }
+        return matches
+    }
 
-            for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-                if matches.count >= limit { break }
-                if matcher.matches(String(line)) {
-                    matches.append("\(fileURL.path):\(index + 1): \(line.trimmingCharacters(in: .whitespaces))")
-                }
+    /// Nil when the file is not searchable: not a regular UTF-8 file, or too large.
+    private func search(file: URL, matcher: Matcher, limit: Int) -> [String]? {
+        let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values?.isRegularFile == true,
+              (values?.fileSize ?? 0) <= Self.maxFileBytes,
+              let data = try? Data(contentsOf: file),
+              let text = String(data: data, encoding: .utf8)
+        else { return nil }
+
+        var matches: [String] = []
+        for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+            if matches.count >= limit { break }
+            if matcher.matches(String(line)) {
+                matches.append("\(file.path):\(index + 1): \(line.trimmingCharacters(in: .whitespaces))")
             }
         }
         return matches
