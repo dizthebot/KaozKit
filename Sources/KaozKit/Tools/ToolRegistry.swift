@@ -23,7 +23,10 @@ public struct ToolRegistry: Sendable {
         self.unavailable = unavailable
     }
 
-    public var all: [any Tool] { Array(toolsByName.values) }
+    /// By name. The prompt begins with the tools, and a prompt cache, the
+    /// local model's or an online one, only serves a prompt that begins the
+    /// same: a dictionary's order changed with every registry built.
+    public var all: [any Tool] { toolsByName.sorted { $0.key < $1.key }.map(\.value) }
 
     public var specs: [ToolSpec] { all.map(\.spec) }
 
