@@ -879,18 +879,21 @@ public struct OpenAICompatibleClient: Sendable {
             dict["max_tokens"] = maxTokens
         }
         if !tools.isEmpty {
-            dict["tools"] = try tools.map { spec -> [String: Any] in
+            // NSDictionary, whose keys keep their order: a Swift dictionary
+            // writes them in another each time, and a server that keeps the
+            // prompt but copies them as they come reads everything again.
+            // Not `.sortedKeys`: it would reorder the schemas too, and the
+            // order of its parameters weighs on how a model fills them.
+            dict["tools"] = try tools.map { spec -> NSDictionary in
                 let parameters = try JSONSerialization.jsonObject(
                     with: Data(spec.inputSchemaJSON.utf8)
                 )
-                return [
-                    "type": "function",
-                    "function": [
-                        "name": spec.name,
-                        "description": spec.description,
-                        "parameters": parameters
-                    ] as [String: Any]
+                let function: NSDictionary = [
+                    "name": spec.name,
+                    "description": spec.description,
+                    "parameters": parameters
                 ]
+                return ["type": "function", "function": function]
             }
         }
         return try JSONSerialization.data(withJSONObject: dict, options: [])
