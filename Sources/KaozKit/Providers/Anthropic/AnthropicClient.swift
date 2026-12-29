@@ -106,7 +106,8 @@ public struct AnthropicClient: Sendable {
                         messages: messages,
                         tools: tools,
                         maxTokens: maxTokens,
-                        effort: effort
+                        effort: effort,
+                        cachesPrompt: cachesPrompt(messages)
                     )
 
                     let (bytes, response): (URLSession.AsyncBytes, URLResponse)
@@ -162,6 +163,14 @@ public struct AnthropicClient: Sendable {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    /// Whether to have the prompt kept for the next request, which repeats it
+    /// and goes on. Only at the API's own address: another server speaking it
+    /// may refuse the field. Not for a single message, which nothing follows:
+    /// input written to the cache costs a quarter more.
+    private func cachesPrompt(_ messages: [ChatMessage]) -> Bool {
+        baseURL.host() == "api.anthropic.com" && messages.count > 1
     }
 
     // MARK: - SSE line handling
@@ -274,7 +283,8 @@ public struct AnthropicClient: Sendable {
         messages: [ChatMessage],
         tools: [ToolSpec],
         maxTokens: Int,
-        effort: String? = nil
+        effort: String? = nil,
+        cachesPrompt: Bool = false
     ) throws -> Data {
         // System messages are concatenated into the top-level `system`
         // parameter; they don't go in the messages array.
@@ -292,6 +302,7 @@ public struct AnthropicClient: Sendable {
         // itself is on by default there); older models reject the field, so it
         // is never sent unasked.
         if let effort, !effort.isEmpty { dict["output_config"] = ["effort": effort] }
+        if cachesPrompt { dict["cache_control"] = ["type": "ephemeral"] }
         if !tools.isEmpty {
             dict["tools"] = try tools.map { spec -> [String: Any] in
                 let schema = try JSONSerialization.jsonObject(with: Data(spec.inputSchemaJSON.utf8))
@@ -302,7 +313,9 @@ public struct AnthropicClient: Sendable {
                 ]
             }
         }
-        return try JSONSerialization.data(withJSONObject: dict, options: [])
+        // Sorted: a dictionary's keys come in another order each time it is
+        // built, and the cache only serves a prompt written the same way.
+        return try JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])
     }
 
     /// Converts our flat ChatMessage history into Anthropic's content-block
